@@ -1,6 +1,7 @@
 import { mod, TUNINGS, INSTRUMENTS, instrumentId, courseName, octaveCourse, maxOpenNote, noteName, frenchName, chordLabel, analyze, guitarNotes, findFingering, transposeGuitar, intervalName } from './music.js?v=instruments';
 import { createChordPDF, createCollectionPDF } from './pdf.js?v=instruments';
-import { collections, openCollection } from './collections.js?v=instruments';
+import { collections, openCollection } from './collections.js?v=ukulele';
+import { shortcuts, lookupChord, searchChords } from './chord-picker.js?v=ukulele';
 import { fretInlayRows } from './fret-inlays.js?v=instruments';
 import { readNotebook, mergeNotebook, visibleChords, reorderInFolder, folderName, chordSignature, createShareURL, readShare } from './notebook.js?v=instruments';
 
@@ -48,7 +49,7 @@ function update(){
   result=analyze(current,state.preference,state.allowOmit);
   chosen=result.candidates.find(c=>c.key===state.chosenKey)||result.candidates[0]||null;
   state.chosenKey=chosen?.key||null;
-  renderAnalysis();renderGuitar();renderPiano();
+  renderAnalysis();renderGuitar();renderPiano();renderPicker();
   const count=state.mode==='piano'?current.length:state.frets.filter(f=>f!==null).length;
   const unit=state.mode==='piano'?'notes':instrument()==='charango'?'paires':'cordes';
   $('note-count').innerHTML=count+' <span>/ '+(state.mode==='piano'?6:state.tuning.length)+' '+unit+'</span>';
@@ -71,11 +72,15 @@ function update(){
 function renderAnalysis(){
   const symbol=$('chord-symbol');
   symbol.className='';
-  $('result-status').classList.toggle('unknown',!chosen);
-  $('result-status').textContent=chosen?'Reconnu':result.kind==='empty'?'À vous de jouer':result.kind==='unknown'?'À explorer':'Notes choisies';
   if(chosen){
-    symbol.textContent=chordLabel(chosen,state.preference);
-    symbol.classList.toggle('long-symbol',symbol.textContent.length>9);
+    symbol.textContent=noteName(chosen.root,state.preference)+chosen.suffix;
+    if(chosen.bass!==chosen.root){
+      const bass=document.createElement('span');
+      bass.className='symbol-bass';
+      bass.textContent='/'+noteName(chosen.bass,state.preference);
+      symbol.append(bass);
+    }
+    symbol.classList.toggle('long-symbol',symbol.textContent.length>7);
     $('chord-title').textContent=frenchName(chosen.rootName)+' '+chosen.title;
     $('chord-inversion').textContent=chosen.inversion;
     $('chord-inversion').hidden=false;
@@ -95,6 +100,138 @@ function renderAnalysis(){
   $('alternatives').hidden=result.candidates.length<2;
   $('chord-alternative').innerHTML=result.candidates.map(c=>`<option value="${esc(c.key)}" ${c.key===chosen?.key?'selected':''}>${esc(chordLabel(c,state.preference))}${c.omitted.length?' · sans 5':''}</option>`).join('');
 }
+
+const search=$('chord-search'),suggestions=$('chord-results'),types=$('chord-types');
+const picker=$('chord-picker'),toggle=$('picker-toggle'),roots=$('chord-roots');
+let matches=[],highlight=0,pickerRoot=0;
+const symbolFor=(root,suffix)=>noteName(root,state.preference)+suffix;
+const naturals=[0,2,4,5,7,9,11];
+for(let i=0;i<12;i++){
+  const button=document.createElement('button');
+  button.type='button';
+  button.dataset.root=i;
+  if(!naturals.includes(i)){
+    button.className='accidental';
+    button.style.left=(naturals.indexOf(i-1)+1)*100/7+'%';
+  }
+  roots.append(button);
+}
+for(const suffix of shortcuts){
+  const button=document.createElement('button');
+  button.type='button';
+  button.dataset.suffix=suffix;
+  button.textContent=suffix===''?'Majeur':suffix==='m'?'Mineur':suffix;
+  types.append(button);
+}
+function renderPicker(){
+  if(chosen)pickerRoot=chosen.root;
+  if(picker.hidden)return;
+  for(const key of roots.children){
+    const i=Number(key.dataset.root);
+    key.textContent=displayNote(i);
+    key.setAttribute('aria-pressed',String(i===pickerRoot));
+  }
+  for(const button of types.children){
+    const suffix=button.dataset.suffix;
+    button.title=symbolFor(pickerRoot,suffix);
+    button.setAttribute('aria-label',button.title);
+    button.setAttribute('aria-pressed',String(suffix===chosen?.suffix));
+  }
+}
+function closePicker(restore=false){
+  if(picker.hidden)return;
+  picker.hidden=true;
+  toggle.setAttribute('aria-expanded','false');
+  search.value='';closeSearch();
+  if(restore)toggle.focus({preventScroll:true});
+}
+toggle.onclick=e=>{
+  if(!picker.hidden){closePicker();return;}
+  picker.hidden=false;
+  toggle.setAttribute('aria-expanded','true');
+  renderPicker();
+  if(e.detail===0||matchMedia('(pointer: fine)').matches)search.focus({preventScroll:true});
+};
+document.addEventListener('pointerdown',e=>{
+  if(!picker.contains(e.target)&&!toggle.contains(e.target))closePicker();
+});
+document.addEventListener('focusin',e=>{
+  if(!picker.contains(e.target)&&!toggle.contains(e.target))closePicker();
+});
+document.querySelector('.chord-identity').addEventListener('keydown',e=>{
+  if(e.key==='Escape'&&!picker.hidden){e.preventDefault();closePicker(true);}
+  else if(e.target===toggle&&['ArrowLeft','ArrowRight'].includes(e.key)){
+    e.preventDefault();closePicker();stepChord(e.key==='ArrowRight'?1:-1);
+  }
+});
+function showChord(root,suffix){
+  const position=lookupChord(root,suffix,state);
+  if(!position){
+    notify('Aucune position trouvée pour '+symbolFor(root,suffix)+' dans cet accordage. Essayez le piano.',true);
+    renderPicker();return false;
+  }
+  Object.assign(state,position,{transpose:0});
+  if(position.frets){
+    state.range=position.frets.some(f=>f>12)?'all':0;
+    $('fret-range').value=String(state.range);
+  }
+  update();revealSelection();return true;
+}
+function stepChord(direction){
+  const root=pickerRoot,i=shortcuts.indexOf(chosen?.suffix);
+  const next=(i<0?(direction>0?-1:shortcuts.length):i)+direction;
+  const len=shortcuts.length;
+  showChord(mod(root+Math.floor(next/len)),shortcuts[(next+len)%len]);
+}
+roots.onclick=e=>{
+  if(e.target.dataset.root!==undefined)showChord(Number(e.target.dataset.root),chosen?.suffix||'');
+};
+types.onclick=e=>{
+  const suffix=e.target.dataset.suffix;
+  if(suffix!==undefined&&showChord(pickerRoot,suffix))closePicker(true);
+};
+function closeSearch(){
+  $('chord-options').hidden=false;
+  suggestions.hidden=true;search.setAttribute('aria-expanded','false');
+  search.removeAttribute('aria-activedescendant');
+}
+function highlightMatch(i){
+  highlight=i;
+  [...suggestions.children].forEach((el,j)=>el.setAttribute('aria-selected',String(j===i)));
+  if(matches.length){
+    search.setAttribute('aria-activedescendant','suggestion-'+i);
+    suggestions.children[i].scrollIntoView({block:'nearest'});
+  }else search.removeAttribute('aria-activedescendant');
+}
+function suggest(){
+  const query=search.value.trim();
+  if(!query){closeSearch();return;}
+  $('chord-options').hidden=true;
+  matches=searchChords(query);
+  suggestions.innerHTML=matches.map(({root,chord},i)=>
+    `<div id="suggestion-${i}" role="option" data-match="${i}"><strong>${symbolFor(root,chord.suffix)}</strong><span>${noteName(root,state.preference,true)} ${chord.title}</span></div>`).join('')||
+    '<div class="no-match">Aucun accord trouvé</div>';
+  suggestions.hidden=false;search.setAttribute('aria-expanded','true');highlightMatch(0);
+}
+function pickMatch(index){
+  const match=matches[index];if(!match)return;
+  if(showChord(match.root,match.chord.suffix))closePicker(true);
+}
+search.addEventListener('input',suggest);
+search.addEventListener('focus',suggest);
+search.addEventListener('keydown',e=>{
+  if(e.key==='Escape'&&search.value){e.preventDefault();e.stopPropagation();search.value='';closeSearch();return;}
+  if(suggestions.hidden||!matches.length)return;
+  if(e.key==='Enter'){e.preventDefault();pickMatch(highlight);}
+  if(['ArrowDown','ArrowUp'].includes(e.key)){
+    e.preventDefault();highlightMatch((highlight+matches.length+(e.key==='ArrowDown'?1:-1))%matches.length);
+  }
+});
+suggestions.addEventListener('mousedown',e=>e.preventDefault());
+suggestions.addEventListener('click',e=>{
+  const option=e.target.closest('[data-match]');
+  if(option)pickMatch(Number(option.dataset.match));
+});
 
 function labelForMidi(midi,withOctave=false){
   return displayNote(midi,withOctave);
@@ -208,8 +345,7 @@ function changeTuning(){
 function renderCustomTuning(){
   $('custom-strings').innerHTML=state.tuning.map((n,s)=>`<label>${courseLabel(s)}<select data-custom-string="${s}">${Array.from({length:maxOpenNote(state.tuning,s)-27},(_,i)=>28+i).map(m=>`<option value="${m}" ${m===n?'selected':''}>${esc(noteName(m,state.preference,false,true))}</option>`).join('')}</select></label>`).join('');
 }
-function transpose(direction){
-  const amount=Number($('transpose-amount').value)*direction;
+function transpose(amount){
   const current=notes();if(!current.length)return;
   const moved=current.map(n=>n+amount);
   if(moved.some(n=>n<24||n>107)){notify('La transposition dépasse la plage du clavier (Do1 à Si7).',true);return;}
@@ -622,10 +758,11 @@ function notebookAt(hash){
   return state.folders.find(f=>notebookHref(f.id)===hash)?.id??null;
 }
 function navigate(){
+  closePicker();
   let hash=location.hash;
   const library=hash==='#carnet'||hash.startsWith('#carnet/'),sharing=isSharedLocation();
   const shelf=hash==='#cahiers',book=collections.find(b=>b.hash===hash);
-  if(shelf)renderCollections(currentRoute==='#atelier'||!currentRoute?(instrument()==='charango'?'charango':'guitar'):shelfInstrument);
+  if(shelf)renderCollections(currentRoute==='#atelier'||!currentRoute?instrument():shelfInstrument);
   if(book)shelfInstrument=book.instrument;
   const folder=library?notebookAt(hash):null;
   if(library&&folder===null&&hash!=='#carnet'){hash='#carnet';history.replaceState(null,'',hash);}
@@ -695,7 +832,6 @@ $('notation').addEventListener('change',e=>{state.french=e.target.value==='fr';u
 $('accidentals').addEventListener('change',e=>{state.preference=e.target.value;renderTuningOptions();update();});
 $('omit-fifth').addEventListener('change',e=>{state.allowOmit=e.target.checked;update();});
 $('transpose-down').addEventListener('click',()=>transpose(-1));$('transpose-up').addEventListener('click',()=>transpose(1));
-$('transpose-amount').addEventListener('change',e=>{const size=Number(e.target.value);$('transpose-down').setAttribute('aria-label',`Transposer de ${size} demi-ton${size>1?'s':''} vers le grave`);$('transpose-up').setAttribute('aria-label',`Transposer de ${size} demi-ton${size>1?'s':''} vers l’aigu`);});
 $('play-button').addEventListener('click',()=>playChord());$('save-button').addEventListener('click',saveChord);
 $('guide-button').addEventListener('click',()=>$('guide-dialog').showModal());$('close-guide').addEventListener('click',()=>$('guide-dialog').close());
 $('guide-dialog').addEventListener('click',e=>{if(e.target===$('guide-dialog')){const r=e.target.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)e.target.close();}});

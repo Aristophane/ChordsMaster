@@ -104,10 +104,41 @@ const charangoShapes=[
   '43222 42222 23222 22222 33222 43224 12222 41222 44222 42121 03323 22121'
 ];
 
+// G C E A, from string 4 to string 1. The same frets work with low G.
+// https://musescore.com/articles/api/media/file/ukulele-chord-chart-musescore.pdf
+// https://ukutabs.com/files/ukutabs-chord-diagrams-A4-booklet-standard-GCEA-full.pdf
+const ukeQualities=['','m','7','m7','maj7','6','m6','sus2','sus4','add9','dim7','m7♭5'];
+const ukeShapes=[
+  '0003 0333 0001 3333 0002 0000 2333 0233 0013 0203 2323 3323',
+  '1114 1104 1112 1102 1113 1111 1101 1344 1124 1314 0101 0102',
+  '2220 2210 2223 2213 2224 2222 2212 2200 0230 2425 1212 1213',
+  '0331 3321 3334 3324 3335 3333 3323 3311 1341 0311 2323 2324',
+  '4442 0432 1202 0202 1302 4444 0102 4422 4400 1422 0101 0201',
+  '2010 1013 2313 1313 2413 2213 1213 0013 3011 0010 1212 1312',
+  '3121 2120 3424 2424 3524 3324 2324 1124 4122 1121 2323 2423',
+  '0232 0231 0212 0211 0222 0202 0201 0230 0233 0252 0101 0111',
+  '5343 4342 1323 1322 1333 1313 4546 1341 1344 3343 1212 1222',
+  '2100 2000 0100 0000 1100 2424 2423 2402 2200 2102 2323 2333',
+  '3211 3111 1211 1111 3210 0211 0111 3011 3311 3213 0101 1101',
+  '4322 4222 2322 2222 4321 1322 1222 4122 4422 4324 1212 2212'
+];
+
 export const collections=[
   ...Object.keys(guitarShapes).map(root=>({instrument:'guitar',root:Number(root),count:36})),
+  ...ukeShapes.map((_,root)=>({instrument:'ukulele',root,count:ukeQualities.length})),
   ...charangoShapes.map((_,root)=>({instrument:'charango',root,count:qualities.length}))
 ].map(book=>({...book,hash:'#cahiers/'+book.instrument+'/'+book.root}));
+
+export function bookPositions(instrument,root){
+  if(instrument==='guitar'&&!guitarShapes[root])return [];
+  const [rows,types]=instrument==='ukulele'?[ukeShapes,ukeQualities]:[charangoShapes,qualities];
+  const shapes=instrument==='guitar'?guitarShapes[root].join(' ').split(' '):
+    rows[root].split(' ').map((shape,i)=>types[i]+':'+shape);
+  return shapes.map(shape=>{
+    const [digits,suffix='']=shape.split(':').reverse();
+    return {suffix,frets:Array.from(digits,d=>d==='x'?null:parseInt(d,16))};
+  });
+}
 
 export function openCollection(book,preference='sharp'){
   const {instrument,root}=book;
@@ -115,11 +146,7 @@ export function openCollection(book,preference='sharp'){
   const tuning=TUNINGS.find(t=>t.id===tuningId).notes;
   const name=noteName(root,preference,true);
   const title=INSTRUMENTS[instrument].name+' · '+name;
-  const shapes=instrument==='guitar'?guitarShapes[root].join(' ').split(' '):
-    charangoShapes[root].split(' ').map((shape,i)=>qualities[i]+':'+shape);
-  const chords=shapes.map((shape,i)=>{
-    const [digits,suffix='']=shape.split(':').reverse();
-    const frets=Array.from(digits,d=>d==='x'?null:parseInt(d,16));
+  const chords=bookPositions(instrument,root).map(({suffix,frets},i)=>{
     const notes=guitarNotes(frets,tuning);
     const chord=analyze(notes,preference).candidates.find(c=>c.root===root&&c.suffix===suffix);
     // The printed Em11 has F♯ but no A. Keep the actual voicing and label.
