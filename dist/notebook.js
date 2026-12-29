@@ -1,4 +1,4 @@
-import { TUNINGS, guitarNotes } from './music.js';
+import { TUNINGS, guitarNotes, instrumentId, maxOpenNote } from './music.js?v=instruments';
 import { moveChord } from './reorder.js';
 
 export const MAX_CHORDS=500, MAX_FOLDERS=100, MAX_SHARE_LENGTH=12000;
@@ -8,10 +8,12 @@ const validId=value=>typeof value==='string'&&value.length>0&&value.length<=100;
 export const folderName=value=>typeof value==='string'?value.trim().slice(0,60):'';
 const sameNotes=(a,b)=>JSON.stringify([...a].sort((x,y)=>x-y))===JSON.stringify([...b].sort((x,y)=>x-y));
 
+const validTuning=t=>Array.isArray(t)&&!!instrumentId(t)&&t.every((n,s)=>Number.isInteger(n)&&n>=28&&n<=maxOpenNote(t,s));
+
 export function validateEntry(entry){
   if(!entry||typeof entry!=='object'||!Array.isArray(entry.notes)||entry.notes.length<1||entry.notes.length>6||!entry.notes.every(n=>Number.isInteger(n)&&n>=24&&n<=107))return null;
-  if(!Array.isArray(entry.tuning)||entry.tuning.length!==6||!entry.tuning.every(n=>Number.isInteger(n)&&n>=28&&n<=71))return null;
-  if(!Array.isArray(entry.frets)||entry.frets.length!==6||!entry.frets.every(f=>f===null||(Number.isInteger(f)&&f>=0&&f<=24)))return null;
+  if(!validTuning(entry.tuning))return null;
+  if(!Array.isArray(entry.frets)||entry.frets.length!==entry.tuning.length||!entry.frets.every(f=>f===null||(Number.isInteger(f)&&f>=0&&f<=24)))return null;
   if(entry.mode!=='guitar'&&entry.mode!=='piano')return null;
   if((entry.mode==='guitar'||entry.frets.some(f=>f!==null))&&!sameNotes(guitarNotes(entry.frets,entry.tuning),entry.notes))return null;
   const tuning=TUNINGS.find(t=>t.id===entry.tuningId&&sameNotes(t.notes,entry.tuning)&&t.notes.every((n,i)=>n===entry.tuning[i]));
@@ -116,11 +118,11 @@ export async function readShare(hash){
       if(data.length!==4||data[0]!==2||!Array.isArray(data[2])||!data[2].length||data[2].length>MAX_CHORDS||!Array.isArray(data[3])||!data[3].length||data[3].length>MAX_CHORDS)throw Error();
       const tunings=data[2].map(t=>{
         if(typeof t==='string'){const known=TUNINGS.find(x=>x.id===t);if(!known)throw Error();return {id:t,notes:known.notes};}
-        if(!Array.isArray(t)||t.length!==6||!t.every(n=>Number.isInteger(n)&&n>=28&&n<=71))throw Error();
+        if(!validTuning(t))throw Error();
         return {id:'custom',notes:t};
       });
       chords=data[3].map(row=>{
-        if(!Array.isArray(row)||![5,6].includes(row.length)||typeof row[0]!=='string'||row[0].length>80||typeof row[1]!=='string'||!/^[0-9a-o-]{6}$/.test(row[1])||!Number.isInteger(row[2])||!tunings[row[2]]||!Number.isInteger(row[3])||row[3]<0||row[3]>7||!(row[4]===null||(typeof row[4]==='string'&&row[4].length<=100)))throw Error();
+        if(!Array.isArray(row)||![5,6].includes(row.length)||typeof row[0]!=='string'||row[0].length>80||typeof row[1]!=='string'||!/^[0-9a-o-]{4,6}$/.test(row[1])||!Number.isInteger(row[2])||!tunings[row[2]]||!Number.isInteger(row[3])||row[3]<0||row[3]>7||!(row[4]===null||(typeof row[4]==='string'&&row[4].length<=100)))throw Error();
         const tuning=tunings[row[2]],frets=Array.from(row[1],f=>f==='-'?null:parseInt(f,36));
         const mode=row[3]&1?'piano':'guitar';
         if(mode==='piano'&&row.length!==6)throw Error();

@@ -1,5 +1,5 @@
-import { analyze, mod, noteName, chordLabel } from './music.js';
-import { fretInlayRows } from './fret-inlays.js';
+import { analyze, mod, noteName, chordLabel, courseName, instrumentId, INSTRUMENTS } from './music.js?v=instruments';
+import { fretInlayRows } from './fret-inlays.js?v=instruments';
 
 // Dependency-free, vector PDF. Built-in Type 1 fonts with explicit WinAnsi encoding.
 const colors={ink:'#302f29',muted:'#77776a',accent:'#a94f37',sage:'#718473',paper:'#f5f3ec',line:'#dfdfd4',soft:'#e6ebe1',inlay:'#a79e8b'};
@@ -42,15 +42,15 @@ function wrap(text,width,size){
 function guitar(p,entry,chord,x,top,width){
   const used=entry.frets.filter(f=>f!==null&&f>0),max=used.length?Math.max(...used):4,min=used.length?Math.min(...used):1;
   const start=max<=4?1:Math.min(min,21),count=Math.max(4,max-start+1),end=start+count-1;
-  const gap=Math.min(10.5,Math.max(7.4,width/18)),left=x+25,y=top-14,w=width-41,h=gap*5,step=w/count;
-  for(let row=0;row<6;row++)p.line(left,y-row*gap,left+w,y-row*gap,'#818174',.65);
+  const gap=Math.min(10.5,Math.max(7.4,width/18)),left=x+25,y=top-14,w=width-41,h=gap*(entry.frets.length-1),step=w/count;
+  for(let row=0;row<entry.frets.length;row++)p.line(left,y-row*gap,left+w,y-row*gap,'#818174',.65);
   for(let f=0;f<=count;f++){
     const nut=f===0&&start===1;
     p.line(left+f*step,y,left+f*step,y-h,nut?colors.ink:'#a8a798',nut?1.8:.55);
   }
   const inlayRadius=Math.min(gap*.13,step*.25);
   for(let f=0;f<count;f++){
-    for(const row of fretInlayRows(start+f))p.circle(left+(f+.5)*step,y-row*gap,inlayRadius,colors.inlay);
+    for(const row of fretInlayRows(start+f,entry.frets.length))p.circle(left+(f+.5)*step,y-row*gap,inlayRadius,colors.inlay);
   }
   // Preserve legibility for wide stretches: prefer the boundaries and played frets.
   const labels=step>=10?Array.from({length:count},(_,i)=>start+i):[...new Set([start,end,...used])];
@@ -60,8 +60,8 @@ function guitar(p,entry,chord,x,top,width){
     if(placed.some(([a,b])=>mid-half<b+2&&mid+half>a-2))continue;
     placed.push([mid-half,mid+half]);p.centered(mid,top-7,label,6.4,colors.muted);
   }
-  for(let s=5;s>=0;s--){
-    const fret=entry.frets[s],row=y-(5-s)*gap,root=fret!==null&&chord&&mod(entry.tuning[s]+fret)===chord.root;
+  for(let s=entry.frets.length-1;s>=0;s--){
+    const fret=entry.frets[s],row=y-(entry.frets.length-1-s)*gap,root=fret!==null&&chord&&mod(entry.tuning[s]+fret)===chord.root;
     const color=root?colors.accent:colors.sage;
     p.text(x,row-2,noteName(entry.tuning[s],entry.preference),6.4,colors.muted);
     if(fret===null)p.centered(left-8,row-2,'×',7,colors.ink);
@@ -91,8 +91,8 @@ function chordCard(entry,index,width){
     for(const line of wrap(text,width-1,size)){p.text(0,top-size,line,size,color);top-=leading;}
   };
   block(entry.title,8,10);
-  const tuning=entry.tuning.map(n=>noteName(n,entry.preference,false,true)).join(' ');
-  block((entry.mode==='guitar'?'Guitare':'Piano')+(hasGuitar?' · '+tuning:' · Hauteurs hors manche'),7.2,10);
+  const tuning=entry.tuning.map((_,s)=>courseName(entry.tuning,s,entry.preference)).join(' ');
+  block((entry.mode==='guitar'?INSTRUMENTS[instrumentId(entry.tuning)].name:'Piano')+(hasGuitar?' · '+tuning:' · Hauteurs hors manche'),7.2,10);
   top-=5;
   const alongside=hasGuitar&&width>=360,neckWidth=alongside?Math.min(240,width*.46):width;
   const keysWidth=alongside?width-neckWidth-16:Math.min(width,300),keysHeight=Math.min(40,Math.max(25,keysWidth*.16));
@@ -153,6 +153,53 @@ export function createChordPDF(entries,{columns=1}={}){
     p.text(width-margin-textWidth(pageNumber,7),24,pageNumber,7,colors.muted);
     return p.content;
   });
+  return assemblePDF(pages,width,height);
+}
+
+// Twelve diagrams per sheet. Each new root starts on its own page.
+export function createCollectionPDF(books){
+  const width=595.28,height=841.89,margin=32,gap=18;
+  const cardWidth=(width-2*margin-2*gap)/3;
+  const pages=[];
+  for(const {title,chords} of books){
+    const {tuning,preference}=chords[0];
+    const opens=tuning.map((_,s)=>courseName(tuning,s,preference,true)).join('  ·  ');
+    for(let start=0;start<chords.length;start+=12){
+      const p=pagePainter();
+      p.rect(margin,height-30,18,2.5,colors.accent);
+      p.text(margin+26,height-32,'CHORDSMASTER',9);
+      p.text(margin,height-61,title,26,colors.ink,'F2');
+      p.text(margin,height-80,opens,9,colors.muted);
+      const range='Positions '+(start+1)+' à '+Math.min(start+12,chords.length)+' sur '+chords.length;
+      p.text(width-margin-textWidth(range,10),height-60,range,10,colors.accent);
+      p.line(margin,height-94,width-margin,height-94);
+      chords.slice(start,start+12).forEach((entry,i)=>{
+        const chord=analyze(entry.notes,preference).candidates.find(c=>c.key===entry.chordKey);
+        const x=margin+(i%3)*(cardWidth+gap),y=height-108-Math.floor(i/3)*173;
+        p.text(x,y-15,String(start+i+1).padStart(2,'0'),8,colors.accent);
+        p.text(x+19,y-16,chordLabel(chord,preference),18,colors.ink,'F2');
+        wrap(entry.title,cardWidth,8).forEach((line,j)=>p.text(x,y-29-j*9,line,8,colors.muted));
+        guitar(p,entry,chord,x,y-43,cardWidth);
+        const tones=chord.tones.filter(t=>t.present).map(t=>noteName(t.pc,preference,true)).join(' · ');
+        p.text(x,y-128,tones,9);
+        p.text(x,y-142,chord.inversion+(chord.omitted.length?' · sans quinte':''),8,colors.muted);
+        if(i<9)p.line(x,y-158,x+cardWidth,y-158);
+      });
+      p.line(margin,43,width-margin,43);
+      p.circle(margin+3,28,3,colors.accent);
+      p.text(margin+11,25,'Fondamentale',8);
+      p.circle(margin+85,28,3,colors.sage,true);
+      p.text(margin+93,25,'À vide',8);
+      p.text(margin+140,25,'×  Muette',8);
+      p.text(margin+204,25,tuning.length===5?'Une ligne par paire · paire centrale à l’octave':'La note après la barre oblique indique la basse.',8,colors.muted);
+      p.text(width-margin-18,25,String(pages.length+1),8,colors.muted);
+      pages.push(p.content);
+    }
+  }
+  return assemblePDF(pages,width,height);
+}
+
+function assemblePDF(pages,width,height){
   const objects=[null];
   const add=value=>{objects.push(value);return objects.length-1;};
   const catalog=add(''),pageRoot=add('');

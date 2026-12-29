@@ -1,13 +1,14 @@
-import { mod, TUNINGS, noteName, frenchName, chordLabel, analyze, guitarNotes, findFingering, transposeGuitar, intervalName } from './music.js';
-import { createChordPDF } from './pdf.js?v=inserts-pdf';
-import { fretInlayRows } from './fret-inlays.js';
-import { readNotebook, mergeNotebook, visibleChords, reorderInFolder, folderName, chordSignature, createShareURL, readShare } from './notebook.js';
+import { mod, TUNINGS, INSTRUMENTS, instrumentId, courseName, octaveCourse, maxOpenNote, noteName, frenchName, chordLabel, analyze, guitarNotes, findFingering, transposeGuitar, intervalName } from './music.js?v=instruments';
+import { createChordPDF, createCollectionPDF } from './pdf.js?v=instruments';
+import { collections, openCollection } from './collections.js?v=instruments';
+import { fretInlayRows } from './fret-inlays.js?v=instruments';
+import { readNotebook, mergeNotebook, visibleChords, reorderInFolder, folderName, chordSignature, createShareURL, readShare } from './notebook.js?v=instruments';
 
 const $ = id => document.getElementById(id);
 const esc = value => String(value).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const STORAGE='chordsmaster.carnet.v2', LEGACY_STORAGE='chordsmaster.carnet.v1';
 const GRID_STORAGE='chordsmaster.carnet.columns', MAX_GRID_COLUMNS=6, MIN_CARD_WIDTH=166;
-const state={mode:'guitar',tuningId:'standard',tuning:[40,45,50,55,59,64],frets:[null,3,2,0,0,0],pianoNotes:[],preference:'sharp',french:true,allowOmit:true,chosenKey:null,transpose:0,range:0,showNotes:false,pianoLabels:true,saved:[],folders:[],folder:'all',saveFolder:'',checked:new Set()};
+const state={mode:'guitar',tuningId:'standard',tuning:[...TUNINGS[0].notes],frets:[...INSTRUMENTS.guitar.frets],pianoNotes:[],preference:'sharp',french:true,allowOmit:true,chosenKey:null,transpose:0,range:0,showNotes:false,pianoLabels:true,saved:[],folders:[],folder:'all',saveFolder:'',checked:new Set()};
 let shared=null,sharedHash='',sharedChecked=new Set(),folderEdit=null;
 let creatingShare=false,sharedRequest=0;
 const currentNotebook=()=>({version:2,chords:state.saved,folders:state.folders});
@@ -17,7 +18,10 @@ const notebookHref=id=>id==='all'?'#carnet/tous':id===''?'#carnet/sans-dossier':
 let currentRoute=null;
 let result, chosen, audioContext, toastTimer, pendingDeletion;
 let storageUnreadable=false;
-const tuningLabel=()=>state.tuningId==='custom'?'Personnalisé':TUNINGS.find(t=>t.id===state.tuningId)?.name||'Personnalisé';
+const instrument=()=>instrumentId(state.tuning);
+const activeTab=()=>state.mode==='piano'?'piano':instrument();
+const drafts=new Map();
+const courseLabel=s=>(instrument()==='charango'?'Paire ':'Corde ')+(state.tuning.length-s);
 const notes=()=>state.mode==='guitar'?guitarNotes(state.frets,state.tuning):[...state.pianoNotes];
 const displayNote=(n,octave=false)=>noteName(n,state.preference,state.french,octave);
 
@@ -45,16 +49,18 @@ function update(){
   chosen=result.candidates.find(c=>c.key===state.chosenKey)||result.candidates[0]||null;
   state.chosenKey=chosen?.key||null;
   renderAnalysis();renderGuitar();renderPiano();
-  $('note-count').innerHTML=current.length+' <span>/ 6 notes</span>';
+  const count=state.mode==='piano'?current.length:state.frets.filter(f=>f!==null).length;
+  const unit=state.mode==='piano'?'notes':instrument()==='charango'?'paires':'cordes';
+  $('note-count').innerHTML=count+' <span>/ '+(state.mode==='piano'?6:state.tuning.length)+' '+unit+'</span>';
   $('guitar-controls').hidden=false;
   document.querySelector('.range-field').hidden=state.mode!=='guitar';
   $('guitar-area').hidden=state.mode!=='guitar';
   $('custom-tuning').hidden=state.tuningId!=='custom';
   $('piano-editor-intro').hidden=state.mode!=='piano';
-  document.querySelectorAll('[data-mode]').forEach(b=>{const active=b.dataset.mode===state.mode;b.classList.toggle('active',active);b.setAttribute('aria-selected',String(active));b.tabIndex=active?0:-1;});
+  document.querySelectorAll('[data-mode]').forEach(b=>{const active=b.dataset.mode===activeTab();b.classList.toggle('active',active);b.setAttribute('aria-selected',String(active));b.tabIndex=active?0:-1;});
   $('sync-label').hidden=state.mode==='piano';
   const mapped=state.mode==='guitar'?state.frets:findFingering(current,state.tuning,state.frets);
-  $('piano-mapping').textContent=current.length&&!mapped?'Position impossible sur six cordes avec cet accordage.':'';
+  $('piano-mapping').textContent=current.length&&!mapped?'Position impossible sur ce manche avec cet accordage.':'';
   $('transpose-value').textContent=state.transpose>0?'+'+state.transpose:state.transpose;
   $('transpose-plural').textContent=Math.abs(state.transpose)>1?'s':'';
   $('transpose-down').disabled=$('transpose-up').disabled=$('clear-button').disabled=current.length===0;
@@ -98,17 +104,20 @@ function renderGuitar(){
   const end=state.range==='all'?24:Number(state.range)+12;
   const count=end-start+1;
   const board=$('fretboard');board.style.setProperty('--frets',count);
+  board.style.setProperty('--strings',state.tuning.length);
+  board.classList.toggle('paired',instrument()==='charango');
+  board.setAttribute('aria-label','Manche · '+INSTRUMENTS[instrument()].name);
   board.style.minWidth=state.range==='all'?'1150px':'';
   board.classList.toggle('show-all-notes',state.showNotes);
   let html='<span></span><span></span><span class="fret-label">0</span>';
   for(let f=start;f<=end;f++)html+=`<span class="fret-label ${f===12||f===24?'octave':''}">${f}</span>`;
-  for(let s=5;s>=0;s--){
+  for(let s=state.tuning.length-1;s>=0;s--){
     const n=state.tuning[s];
-    html+=`<span class="string-label" title="Corde ${6-s} · ${esc(displayNote(n,true))}">${esc(noteName(n,state.preference))}<small>${Math.floor(n/12)-1}</small></span><button class="mute-button ${state.frets[s]===null?'muted':''}" data-mute="${s}" aria-label="Rendre la corde ${6-s} muette" aria-pressed="${state.frets[s]===null}">×</button>`;
+    html+=`<span class="string-label" title="${courseLabel(s)} · ${courseName(state.tuning,s,state.preference,state.french)}">${esc(noteName(n,state.preference))}<small>${Math.floor(n/12)-1}${octaveCourse(state.tuning,s)?'/'+Math.floor(n/12):''}</small></span><button class="mute-button ${state.frets[s]===null?'muted':''}" data-mute="${s}" aria-label="Rendre la ${courseLabel(s).toLowerCase()} muette" aria-pressed="${state.frets[s]===null}">×</button>`;
     for(const f of [0,...Array.from({length:count},(_,i)=>start+i)]){
       const midi=n+f,selected=state.frets[s]===f;
       const root=chosen&&mod(midi)===chosen.root;
-      html+=`<button class="fret-cell ${f===0?'open-string ':''}${selected?'selected ':''}${root?'is-root':''}" style="--string-size:${s===5?1:s===4?1.2:s===3?1.5:s===2?1.8:s===1?2.2:2.6}px" data-string="${s}" data-fret="${f}" aria-label="Corde ${6-s}, ${f===0?'à vide':'case '+f}, ${esc(labelForMidi(midi,true))}" aria-pressed="${selected}"><span class="fret-note">${selected||f!==0?esc(labelForMidi(midi)):'○'}</span></button>`;
+      html+=`<button class="fret-cell ${f===0?'open-string ':''}${selected?'selected ':''}${root?'is-root':''}" style="--string-size:${[1,1.2,1.5,1.8,2.2,2.6][state.tuning.length-1-s]}px" data-string="${s}" data-fret="${f}" aria-label="${courseLabel(s)}, ${f===0?'à vide':'case '+f}, ${esc(labelForMidi(midi,true))}${octaveCourse(state.tuning,s)?' et '+labelForMidi(midi+12,true):''}" aria-pressed="${selected}"><span class="fret-note">${selected||f!==0?esc(labelForMidi(midi)):'○'}</span></button>`;
     }
   }
   html+='<span></span><span></span><span></span>';
@@ -133,17 +142,61 @@ function renderPiano(){
   $('piano-range-label').textContent=displayNote(start,true)+' — '+displayNote(end,true);
 }
 
+// On small screens an upper-neck voicing or a high reentrant tuning can
+// otherwise open with every selected note outside the visible area.
+function revealSelection(){
+  requestAnimationFrame(()=>{
+    for(const id of ['piano','fretboard']){
+      const scroller=$(id).parentElement;
+      if(!scroller.clientWidth)continue;
+      const positions=[...$(id).querySelectorAll('[aria-pressed="true"]:not(.mute-button)')]
+        .map(cell=>cell.getBoundingClientRect().left-scroller.getBoundingClientRect().left+scroller.scrollLeft);
+      const last=Math.max(...positions);
+      scroller.scrollLeft=last+48<=scroller.clientWidth?0:
+        (Math.min(...positions)+last+40-scroller.clientWidth)/2;
+    }
+  });
+}
+function rememberInstrument(){
+  const {tuning,tuningId,frets,range,transpose,chosenKey,pianoNotes,mode}=state;
+  drafts.set(instrument(),{tuning,tuningId,frets,range,transpose,chosenKey,pianoNotes,mode});
+}
+function renderTuningOptions(){
+  $('tuning-select').innerHTML=TUNINGS.filter(t=>instrumentId(t.notes)===instrument()).map(t=>{
+    const names=t.notes.map((_,s)=>courseName(t.notes,s,state.preference));
+    return '<option value="'+t.id+'">'+t.name+' · '+names.join(' ')+'</option>';
+  }).join('')+'<option value="custom">Personnalisé…</option>';
+  $('tuning-select').value=state.tuningId;
+  $('fret-range').value=String(state.range);
+  if(state.tuningId==='custom')renderCustomTuning();
+}
+function selectTab(id){
+  if(id==='piano'||id===instrument())return chooseMode(id==='piano'?'piano':'guitar');
+  rememberInstrument();
+  const model=INSTRUMENTS[id];
+  Object.assign(state,drafts.get(id)||{
+    tuningId:model.tuning,tuning:[...TUNINGS.find(t=>t.id===model.tuning).notes],
+    frets:[...model.frets],mode:'guitar',range:0,transpose:0,chosenKey:null,pianoNotes:[]
+  });
+  renderTuningOptions();
+  if(state.mode==='piano'){
+    const mapped=findFingering(state.pianoNotes,state.tuning,state.frets);
+    if(mapped){state.frets=mapped;state.mode='guitar';}
+    else notify('Votre sélection au piano ne tient pas sur ce manche.',true);
+  }
+  update();revealSelection();
+}
 function chooseMode(mode){
   if(mode===state.mode)return;
   if(mode==='piano')state.pianoNotes=guitarNotes(state.frets,state.tuning);
   else{
     const fingering=findFingering(state.pianoNotes,state.tuning,state.frets);
-    if(!fingering){notify('Ces hauteurs ne sont pas réalisables sur six cordes dans cet accordage. Retirez une note, transposez ou changez l’accordage.',true);return;}
+    if(!fingering){notify('Ces hauteurs ne sont pas réalisables sur ce manche dans cet accordage. Retirez une note, transposez ou changez l’accordage.',true);return;}
     state.frets=fingering;
     if(state.frets.some(f=>f>12)&&!state.frets.some(f=>f!==null&&f>0&&f<13)){state.range=12;$('fret-range').value='12';}
     else if(state.frets.some(f=>f>12)){state.range='all';$('fret-range').value='all';}
   }
-  state.mode=mode;update();
+  state.mode=mode;update();revealSelection();
 }
 function changeTuning(){
   state.tuningId=$('tuning-select').value;
@@ -153,7 +206,7 @@ function changeTuning(){
   if(state.mode==='guitar'&&notes().length)notify('Accordage modifié : les cases sont conservées, les hauteurs sont recalculées.');
 }
 function renderCustomTuning(){
-  $('custom-strings').innerHTML=state.tuning.map((n,s)=>`<label>Corde ${6-s}<select data-custom-string="${s}">${Array.from({length:44},(_,i)=>28+i).map(m=>`<option value="${m}" ${m===n?'selected':''}>${esc(noteName(m,state.preference,false,true))}</option>`).join('')}</select></label>`).join('');
+  $('custom-strings').innerHTML=state.tuning.map((n,s)=>`<label>${courseLabel(s)}<select data-custom-string="${s}">${Array.from({length:maxOpenNote(state.tuning,s)-27},(_,i)=>28+i).map(m=>`<option value="${m}" ${m===n?'selected':''}>${esc(noteName(m,state.preference,false,true))}</option>`).join('')}</select></label>`).join('');
 }
 function transpose(direction){
   const amount=Number($('transpose-amount').value)*direction;
@@ -172,7 +225,7 @@ function transpose(direction){
   }else state.pianoNotes=moved;
   // Follow the chosen harmonic root across transposition, including ambiguous chords.
   state.chosenKey=chosen?`${mod(chosen.root+amount)}:${chosen.suffix}:${chosen.omitted.length?'no5':'full'}`:null;
-  state.transpose+=amount;update();
+  state.transpose+=amount;update();revealSelection();
 }
 
 async function playChord(chordNotes=notes()){
@@ -197,7 +250,7 @@ async function playChord(chordNotes=notes()){
 function saveChord(){
   if(!notes().length)return;
   if(state.saved.length>=500){notify('Le carnet contient déjà 500 accords. Exportez-le avant d’en ajouter.',true);return;}
-  const entry={id:crypto.randomUUID(),title:chosen?frenchName(chosen.rootName)+' '+chosen.title:result.kind==='single'?displayNote(result.notes[0]):result.kind==='interval'?intervalName(result.notes):'Notes libres',notes:notes(),mode:state.mode,tuningId:state.tuningId,tuning:[...state.tuning],frets:state.mode==='guitar'?[...state.frets]:findFingering(notes(),state.tuning,state.frets)||Array(6).fill(null),chordKey:chosen?.key||null,preference:state.preference,allowOmit:state.allowOmit,createdAt:new Date().toISOString(),folderId:state.saveFolder||null};
+  const entry={id:crypto.randomUUID(),title:chosen?frenchName(chosen.rootName)+' '+chosen.title:result.kind==='single'?displayNote(result.notes[0]):result.kind==='interval'?intervalName(result.notes):'Notes libres',notes:notes(),mode:state.mode,tuningId:state.tuningId,tuning:[...state.tuning],frets:state.mode==='guitar'?[...state.frets]:findFingering(notes(),state.tuning,state.frets)||Array(state.tuning.length).fill(null),chordKey:chosen?.key||null,preference:state.preference,allowOmit:state.allowOmit,createdAt:new Date().toISOString(),folderId:state.saveFolder||null};
   const signature=e=>JSON.stringify([e.mode,e.tuning,[...e.notes].sort((a,b)=>a-b),e.frets,e.chordKey]);
   if(state.saved.some(e=>e.folderId===entry.folderId&&signature(e)===signature(entry))){notify('Cet accord et cette position sont déjà dans ce carnet.');return;}
   state.folder=state.saveFolder;
@@ -211,19 +264,19 @@ function miniGuitar(entry,c){
   if(!playable)return '<svg class="mini-guitar" viewBox="0 0 175 108" role="img" aria-label="Accord créé au piano"><g transform="translate(44 -5)"><path d="M5 25h76v52H5zM16 25v52m11-52v52m11-52v52m11-52v52m11-52v52m11-52v52" stroke="#c7c6b9"/><path d="M13 25v30h8V25m4 0v30h8V25m17 0v30h8V25m4 0v30h8V25" fill="#3d4138" stroke="none"/><text x="43" y="96" text-anchor="middle">PIANO</text></g></svg>';
   const used=entry.frets.filter(f=>f!==null&&f>0),min=used.length?Math.min(...used):1,max=used.length?Math.max(...used):4;
   const start=max<=4?1:Math.min(min,21),columns=Math.max(4,max-start+1);
-  const left=41,top=24,gap=14,height=5*gap,width=Math.max(108,columns*22),step=width/columns;
+  const strings=entry.frets.length,left=41,top=24,gap=14,height=(strings-1)*gap,width=Math.max(108,columns*22),step=width/columns;
   const size=left+width+26,position=[...entry.frets].reverse().map(f=>f===null?'muette':f).join(', ');
-  let svg=`<svg class="mini-guitar" viewBox="0 0 ${size} 108" style="--diagram-min-width:${Math.round(size*.75)}px" role="img" aria-label="Manche horizontal, cases ${start} à ${start+columns-1}. Cordes de l’aigu au grave : ${position}.">`;
-  for(let row=0;row<6;row++)svg+=`<path class="diagram-string" d="M${left} ${top+row*gap}h${width}"/>`;
+  let svg=`<svg class="mini-guitar" viewBox="0 0 ${size} ${height+38}" style="--diagram-min-width:${Math.round(size*.75)}px" role="img" aria-label="Manche horizontal, cases ${start} à ${start+columns-1}. ${INSTRUMENTS[instrumentId(entry.tuning)].name}, de haut en bas : ${position}.">`;
+  for(let row=0;row<strings;row++)svg+=`<path class="diagram-string" d="M${left} ${top+row*gap}h${width}"/>`;
   for(let f=0;f<=columns;f++)svg+=`<path class="diagram-fret ${f===0&&start===1?'diagram-nut':''}" d="M${left+f*step} ${top}v${height}"/>`;
   for(let f=0;f<columns;f++)svg+=`<text class="fret-number" x="${left+(f+.5)*step}" y="13" text-anchor="middle">${start+f}</text>`;
   for(let f=0;f<columns;f++){
-    const fret=start+f,rows=fretInlayRows(fret),x=left+(f+.5)*step;
+    const fret=start+f,rows=fretInlayRows(fret,strings),x=left+(f+.5)*step;
     if(!rows.length)continue;
     svg+=`<g class="diagram-inlay" data-fret="${fret}" aria-hidden="true">${rows.map(row=>`<circle cx="${x}" cy="${top+row*gap}" r="3"/>`).join('')}</g>`;
   }
-  for(let s=5;s>=0;s--){
-    const f=entry.frets[s],y=top+(5-s)*gap,isRoot=f!==null&&c&&mod(entry.tuning[s]+f)===c.root;
+  for(let s=strings-1;s>=0;s--){
+    const f=entry.frets[s],y=top+(strings-1-s)*gap,isRoot=f!==null&&c&&mod(entry.tuning[s]+f)===c.root;
     svg+=`<text class="diagram-tuning" x="4" y="${y+3.5}">${esc(noteName(entry.tuning[s],entry.preference))}</text>`;
     if(f===null)svg+=`<text class="string-mute" x="29" y="${y+4}" text-anchor="middle">×</text>`;
     else if(f===0)svg+=`<circle class="open-string${isRoot?' root':''}" cx="29" cy="${y}" r="4"/>`;
@@ -272,6 +325,30 @@ for(const control of gridControls){
     gridControls.forEach(refreshGridLayout);
   });
 }
+function bookCover(href,name,count,tone){
+  const length=name.length>42?'long':name.length>23?'medium':'short';
+  return `<li><a class="notebook-link" href="${esc(href)}"><span class="notebook-object"><span class="notebook-cover" data-cover="${tone}"><span class="notebook-label"><span class="notebook-name" data-length="${length}">${esc(name)}</span></span></span></span><span class="notebook-count">${count}</span></a></li>`;
+}
+let shelfInstrument='guitar';
+function renderCollections(id){
+  shelfInstrument=id;
+  const books=collections.filter(book=>book.instrument===id);
+  document.querySelectorAll('[data-books]').forEach(button=>{
+    const active=button.dataset.books===id;
+    button.classList.toggle('active',active);
+    button.setAttribute('aria-pressed',String(active));
+  });
+  $('collection-count').textContent=books.length+' cahiers · '+books.reduce((n,b)=>n+b.count,0)+' positions';
+  $('collection-grid').innerHTML=books.map(book=>bookCover(book.hash,
+    noteName(book.root,state.preference,true),book.count+' positions',id==='charango'?'sauge':'argile')).join('');
+}
+document.querySelectorAll('[data-books]').forEach(button=>button.addEventListener('click',()=>renderCollections(button.dataset.books)));
+$('collection-pdf').addEventListener('click',()=>{
+  const books=collections.filter(b=>b.instrument===shelfInstrument).map(b=>openCollection(b,state.preference));
+  const file=new Blob([createCollectionPDF(books)],{type:'application/pdf'});
+  download(file,'ChordsMaster-'+INSTRUMENTS[shelfInstrument].name+'.pdf');
+});
+
 function renderBookshelf(){
   const counts=new Map();
   for(const entry of state.saved){const id=entry.folderId||'';counts.set(id,(counts.get(id)||0)+1);}
@@ -281,8 +358,7 @@ function renderBookshelf(){
     const number=counts.get(book.id)||0,count=`${number} accord${number>1?'s':''}`;
     let color=0;for(const char of book.id)color=(Math.imul(31,color)+char.codePointAt(0))>>>0;
     const tone=book.id?colors[color%colors.length]:'kraft';
-    const length=book.name.length>42?'long':book.name.length>23?'medium':'short';
-    return `<li><a class="notebook-link" href="${esc(notebookHref(book.id))}"><span class="notebook-object"><span class="notebook-cover" data-cover="${tone}"><span class="notebook-label"><span class="notebook-name" data-length="${length}">${esc(book.name)}</span></span></span></span><span class="notebook-count">${count}</span></a></li>`;
+    return bookCover(notebookHref(book.id),book.name,count,tone);
   }).join('');
   $('bookshelf-empty').hidden=books.length>0;
   $('bookshelf-total').textContent=`(${state.saved.length})`;
@@ -312,7 +388,7 @@ function cardMarkup(entry,preview=false){
     const tones=c?c.tones.filter(t=>t.present).map(t=>noteName(t.pc,entry.preference)):[...new Set(entry.notes.map(n=>noteName(n,entry.preference)))];
     const folderCaption=!preview&&state.folder==='all'?(state.folders.find(f=>f.id===entry.folderId)?.name||'Sans dossier'):'';
     const selected=(preview?sharedChecked:state.checked).has(entry.id);
-    return `<article class="saved-card ${selected?'is-checked':''} ${preview?'shared-card':''}" data-id="${esc(entry.id)}"><div class="saved-card-header"><h2>${esc(symbol)}</h2><div class="card-tools">${preview?'':`<button class="drag-handle" data-move="${esc(entry.id)}" aria-label="Déplacer ${esc(symbol)}" aria-describedby="reorder-help" title="Glisser pour déplacer · flèches au clavier"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="8" cy="5" r="1"/><circle cx="16" cy="5" r="1"/><circle cx="8" cy="12" r="1"/><circle cx="16" cy="12" r="1"/><circle cx="8" cy="19" r="1"/><circle cx="16" cy="19" r="1"/></svg></button>`}<label><span class="sr-only">Sélectionner ${esc(symbol)}</span><input type="checkbox" ${preview?'data-shared-select':'data-select'}="${esc(entry.id)}" ${selected?'checked':''}></label></div></div>${preview?`<p class="saved-title-input">${esc(entry.title)}</p>`:`<input class="saved-title-input" aria-label="Nom personnalisé de l’accord" maxlength="80" data-title="${esc(entry.id)}" value="${esc(entry.title)}">`}<div class="card-diagrams">${miniGuitar(entry,c)}</div><details class="saved-details"><summary>${esc(entry.tuningId==='custom'?'Personnalisé':TUNINGS.find(t=>t.id===entry.tuningId)?.name||'Personnalisé')}${c?.omitted.length?' · sans 5':''}${folderCaption?`<span class="card-folder"> · ${esc(folderCaption)}</span>`:''}</summary><p class="tuning-caption">${entry.tuning.map(n=>noteName(n,entry.preference)).join(' – ')}</p><div class="saved-tones">${tones.map(t=>`<span>${esc(t)}</span>`).join('')}</div><p class="saved-midi">${[...entry.notes].sort((a,b)=>a-b).map(n=>noteName(n,entry.preference,false,true)).join(' · ')}${c?'<br>'+esc(c.inversion):''}</p></details><div class="saved-actions"><button class="load-chord" data-${preview?'shared-':''}load="${esc(entry.id)}">Ouvrir <span aria-hidden="true">↗</span></button><button data-${preview?'shared-':''}play="${esc(entry.id)}" aria-label="Écouter ${esc(symbol)}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m8 4 12 8-12 8V4Z"/></svg></button>${preview?'':`<button data-delete="${esc(entry.id)}" aria-label="Supprimer ${esc(symbol)}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 14h10l1-14M10 11v6m4-6v6"/></svg></button>`}</div></article>`;
+    return `<article class="saved-card ${selected?'is-checked':''} ${preview?'shared-card':''}" data-id="${esc(entry.id)}"><div class="saved-card-header"><h2>${esc(symbol)}</h2><div class="card-tools">${preview?'':`<button class="drag-handle" data-move="${esc(entry.id)}" aria-label="Déplacer ${esc(symbol)}" aria-describedby="reorder-help" title="Glisser pour déplacer · flèches au clavier"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="8" cy="5" r="1"/><circle cx="16" cy="5" r="1"/><circle cx="8" cy="12" r="1"/><circle cx="16" cy="12" r="1"/><circle cx="8" cy="19" r="1"/><circle cx="16" cy="19" r="1"/></svg></button>`}<label><span class="sr-only">Sélectionner ${esc(symbol)}</span><input type="checkbox" ${preview?'data-shared-select':'data-select'}="${esc(entry.id)}" ${selected?'checked':''}></label></div></div>${preview?`<p class="saved-title-input">${esc(entry.title)}</p>`:`<input class="saved-title-input" aria-label="Nom personnalisé de l’accord" maxlength="80" data-title="${esc(entry.id)}" value="${esc(entry.title)}">`}<div class="card-diagrams">${miniGuitar(entry,c)}</div><details class="saved-details"><summary>${INSTRUMENTS[instrumentId(entry.tuning)].name} · ${esc(entry.tuningId==='custom'?'Personnalisé':TUNINGS.find(t=>t.id===entry.tuningId)?.name||'Personnalisé')}${c?.omitted.length?' · sans 5':''}${folderCaption?`<span class="card-folder"> · ${esc(folderCaption)}</span>`:''}</summary><p class="tuning-caption">${entry.tuning.map((_,s)=>courseName(entry.tuning,s,entry.preference)).join(' – ')}</p><div class="saved-tones">${tones.map(t=>`<span>${esc(t)}</span>`).join('')}</div><p class="saved-midi">${[...entry.notes].sort((a,b)=>a-b).map(n=>noteName(n,entry.preference,false,true)).join(' · ')}${c?'<br>'+esc(c.inversion):''}</p></details><div class="saved-actions"><button class="load-chord" data-${preview?'shared-':''}load="${esc(entry.id)}">Ouvrir <span aria-hidden="true">↗</span></button><button data-${preview?'shared-':''}play="${esc(entry.id)}" aria-label="Écouter ${esc(symbol)}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m8 4 12 8-12 8V4Z"/></svg></button>${preview?'':`<button data-delete="${esc(entry.id)}" aria-label="Supprimer ${esc(symbol)}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 14h10l1-14M10 11v6m4-6v6"/></svg></button>`}</div></article>`;
 }
 function reorderChord(sourceId,targetId,keyboard=false){
   // Another open tab may have added or edited chords while this card was dragged.
@@ -399,11 +475,11 @@ $('library-grid').addEventListener('keydown',e=>{
   if(to!==index)reorderChord(handle.dataset.move,visible[to].id,true);
 });
 function loadChord(entry){
+  if(instrumentId(entry.tuning)!==instrument())rememberInstrument();
   Object.assign(state,{mode:entry.mode,tuningId:entry.tuningId,tuning:[...entry.tuning],frets:[...entry.frets],pianoNotes:[...entry.notes],preference:entry.preference,allowOmit:entry.allowOmit,chosenKey:entry.chordKey,transpose:0});
   state.range=entry.frets.some(f=>f>12)?'all':0;
-  $('tuning-select').value=state.tuningId;$('fret-range').value=String(state.range);$('accidentals').value=state.preference;$('omit-fifth').checked=state.allowOmit;
-  if(state.tuningId==='custom')renderCustomTuning();
-  update();location.hash='atelier';notify('Accord ouvert dans l’atelier.');
+  renderTuningOptions();$('accidentals').value=state.preference;$('omit-fifth').checked=state.allowOmit;
+  update();location.hash='atelier';revealSelection();notify('Accord ouvert dans l’atelier.');
 }
 function deleteEntry(id){
   const index=state.saved.findIndex(e=>e.id===id);if(index<0)return;
@@ -483,13 +559,15 @@ async function copyShare(fallbackCopied=false){
   if(copied){$('share-result').hidden=true;notify('Lien copié.');}
   else{$('share-result').hidden=false;$('share-url').focus();$('share-url').select();notify('Sélectionnez le lien, puis copiez-le avec Ctrl+C ou le menu de votre appareil.');}
 }
-async function openShared(){
+async function openShared(book){
   const hash=location.hash;
-  if(sharedHash===hash){if(shared)renderShared();return;}
+  $('collection-back').hidden=!book;
+  $('shared-pdf').disabled=true;
+  if(!book&&sharedHash===hash&&shared){renderShared();return;}
   const request=++sharedRequest;
   sharedHash=hash;shared=null;sharedChecked.clear();
   $('shared-error').hidden=true;$('shared-controls').hidden=true;$('shared-grid').innerHTML='';$('shared-title').textContent='Accords partagés';
-  try{const incoming=await readShare(hash);if(request!==sharedRequest||location.hash!==hash)return;shared=incoming;sharedChecked=new Set(shared.chords.map(e=>e.id));}
+  try{const incoming=book?openCollection(book,state.preference):await readShare(hash);if(request!==sharedRequest||location.hash!==hash)return;shared=incoming;sharedChecked=new Set(shared.chords.map(e=>e.id));}
   catch(e){if(request!==sharedRequest||location.hash!==hash)return;$('shared-error').textContent=e.message;}
   $('shared-folder').innerHTML=folderOptions()+'<option value="_new">Nouveau carnet…</option>';
   const existing=shared?.title&&state.folders.find(f=>f.name.toLocaleLowerCase('fr')===shared.title.toLocaleLowerCase('fr'));
@@ -502,7 +580,8 @@ function renderShared(){
   $('shared-title').textContent=shared?.title||'Accords partagés';
   $('shared-grid').innerHTML=shared?shared.chords.map(e=>cardMarkup(e,true)).join(''):'';
   $('shared-count').textContent=sharedChecked.size+' / '+(shared?.chords.length||0)+' sélectionnés';
-  $('import-shared').disabled=!sharedChecked.size;
+  $('shared-pdf').disabled=$('import-shared').disabled=!sharedChecked.size;
+  $('shared-pdf').textContent='PDF '+sharedChecked.size;
   $('shared-select-all').checked=!!shared&&sharedChecked.size===shared.chords.length;
   $('shared-select-all').indeterminate=!!sharedChecked.size&&sharedChecked.size<shared.chords.length;
 }
@@ -527,7 +606,7 @@ function importShared(){
   }catch(e){notify(e.message,true);}
 }
 function download(blob,name){const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),10000);}
-function exportPDF(){try{const entries=state.saved.filter(e=>state.checked.has(e.id));if(!entries.length)return;const columns=Number($('library-grid').dataset.columns)||preferredColumns;download(new Blob([createChordPDF(entries,{columns})],{type:'application/pdf'}),'ChordsMaster-carnet.pdf');notify('Votre fiche PDF est prête.');}catch(error){console.error(error);notify('Le PDF n’a pas pu être généré. Votre carnet reste disponible.',true);}}
+function exportPDF(chords,checked,grid){try{const entries=chords.filter(e=>checked.has(e.id));if(!entries.length)return;const columns=Number($(grid).dataset.columns)||preferredColumns;download(new Blob([createChordPDF(entries,{columns})],{type:'application/pdf'}),'ChordsMaster-carnet.pdf');notify('Votre fiche PDF est prête.');}catch(error){console.error(error);notify('Le PDF n’a pas pu être généré. Votre carnet reste disponible.',true);}}
 async function importJSON(file){
   if(!file)return;
   try{
@@ -545,6 +624,9 @@ function notebookAt(hash){
 function navigate(){
   let hash=location.hash;
   const library=hash==='#carnet'||hash.startsWith('#carnet/'),sharing=isSharedLocation();
+  const shelf=hash==='#cahiers',book=collections.find(b=>b.hash===hash);
+  if(shelf)renderCollections(currentRoute==='#atelier'||!currentRoute?(instrument()==='charango'?'charango':'guitar'):shelfInstrument);
+  if(book)shelfInstrument=book.instrument;
   const folder=library?notebookAt(hash):null;
   if(library&&folder===null&&hash!=='#carnet'){hash='#carnet';history.replaceState(null,'',hash);}
   const changed=currentRoute!==hash,focusPage=changed&&currentRoute!==null;
@@ -555,22 +637,38 @@ function navigate(){
     state.folder=folder;
     if(folder!=='all')state.saveFolder=folder;
   }
-  $('atelier-page').hidden=library||sharing;$('carnet-page').hidden=!library;$('partage-page').hidden=!sharing;
+  $('collections-page').hidden=!shelf;
+  $('atelier-page').hidden=library||sharing||shelf||!!book;
+  $('carnet-page').hidden=!library;
+  $('partage-page').hidden=!sharing&&!book;
   $('bookshelf-view').hidden=folder!==null;$('notebook-view').hidden=folder===null;
   document.querySelectorAll('[data-page]').forEach(a=>{
-    const active=!sharing&&a.dataset.page===(library?'carnet':'atelier');
+    const active=!sharing&&a.dataset.page===(library?'carnet':shelf||book?'cahiers':'atelier');
     a.classList.toggle('active',active);if(active)a.setAttribute('aria-current','page');else a.removeAttribute('aria-current');
   });
-  renderLibrary();if(sharing)openShared();
+  renderLibrary();
+  if(!$('atelier-page').hidden)revealSelection();
+  if(sharing||book)openShared(book);
+  if(focusPage&&(shelf||book||hash==='#atelier')){
+    window.scrollTo(0,0);
+    if(shelf||book)$(shelf?'collections-title':'shared-title').focus({preventScroll:true});
+  }
   if(focusPage&&library){window.scrollTo(0,0);$(folder===null?'bookshelf-title':'notebook-title').focus({preventScroll:true});}
 }
 
-$('tuning-select').innerHTML=TUNINGS.map(t=>`<option value="${t.id}">${t.name} · ${t.notes.map(n=>noteName(n)).join(' ')}</option>`).join('')+'<option value="custom">Personnalisé…</option>';
+renderTuningOptions();
 $('tuning-select').addEventListener('change',changeTuning);
 $('custom-strings').addEventListener('change',e=>{if(e.target.dataset.customString!==undefined){state.tuning[Number(e.target.dataset.customString)]=Number(e.target.value);state.transpose=0;state.chosenKey=null;update();}});
 $('fret-range').addEventListener('change',e=>{state.range=e.target.value;renderGuitar();});
-document.querySelectorAll('[data-mode]').forEach(b=>b.addEventListener('click',()=>chooseMode(b.dataset.mode)));
-document.querySelector('.instrument-tabs').addEventListener('keydown',e=>{if(e.key==='ArrowRight'||e.key==='ArrowLeft'){e.preventDefault();chooseMode(state.mode==='guitar'?'piano':'guitar');$(state.mode+'-tab').focus();}});
+document.querySelectorAll('[data-mode]').forEach(b=>b.addEventListener('click',()=>selectTab(b.dataset.mode)));
+document.querySelector('[role="tablist"]').addEventListener('keydown',e=>{
+  if(!['ArrowLeft','ArrowRight'].includes(e.key))return;
+  e.preventDefault();
+  const tabs=[...document.querySelectorAll('[data-mode]')];
+  const index=tabs.findIndex(t=>t.dataset.mode===activeTab());
+  selectTab(tabs[(index+tabs.length+(e.key==='ArrowRight'?1:-1))%tabs.length].dataset.mode);
+  $(activeTab()+'-tab').focus();
+});
 $('fretboard').addEventListener('click',e=>{
   const cell=e.target.closest('[data-string]'),mute=e.target.closest('[data-mute]');
   if(cell){const s=Number(cell.dataset.string),f=Number(cell.dataset.fret);state.frets[s]=state.frets[s]===f?null:f;}
@@ -578,7 +676,7 @@ $('fretboard').addEventListener('click',e=>{
   else return;
   state.transpose=0;state.chosenKey=null;update();
 });
-$('fretboard').addEventListener('keydown',e=>{const b=e.target.closest('[data-string]');if(!b||!['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(e.key))return;e.preventDefault();let s=Number(b.dataset.string),f=Number(b.dataset.fret);if(e.key==='ArrowLeft'||e.key==='ArrowRight'){const visible=[0,...Array.from({length:state.range==='all'?24:12},(_,i)=>i+1+(state.range==='all'?0:Number(state.range)))];const next=visible.indexOf(f)+(e.key==='ArrowRight'?1:-1);f=visible[Math.max(0,Math.min(visible.length-1,next))];}else s=Math.max(0,Math.min(5,s+(e.key==='ArrowUp'?1:-1)));$('fretboard').querySelector(`[data-string="${s}"][data-fret="${f}"]`)?.focus();});
+$('fretboard').addEventListener('keydown',e=>{const b=e.target.closest('[data-string]');if(!b||!['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(e.key))return;e.preventDefault();let s=Number(b.dataset.string),f=Number(b.dataset.fret);if(e.key==='ArrowLeft'||e.key==='ArrowRight'){const visible=[0,...Array.from({length:state.range==='all'?24:12},(_,i)=>i+1+(state.range==='all'?0:Number(state.range)))];const next=visible.indexOf(f)+(e.key==='ArrowRight'?1:-1);f=visible[Math.max(0,Math.min(visible.length-1,next))];}else s=Math.max(0,Math.min(state.tuning.length-1,s+(e.key==='ArrowUp'?1:-1)));$('fretboard').querySelector(`[data-string="${s}"][data-fret="${f}"]`)?.focus();});
 $('piano').addEventListener('click',e=>{
   const key=e.target.closest('[data-midi]');if(!key)return;
   if(state.mode==='guitar')chooseMode('piano');
@@ -591,10 +689,10 @@ $('piano').addEventListener('click',e=>{
 $('piano').addEventListener('keydown',e=>{const b=e.target.closest('[data-midi]');if(!b||!['ArrowLeft','ArrowRight'].includes(e.key))return;e.preventDefault();$('piano').querySelector(`[data-midi="${Number(b.dataset.midi)+(e.key==='ArrowRight'?1:-1)}"]`)?.focus();});
 $('show-notes').addEventListener('change',e=>{state.showNotes=e.target.checked;renderGuitar();});
 $('piano-labels').addEventListener('change',e=>{state.pianoLabels=e.target.checked;renderPiano();});
-$('clear-button').addEventListener('click',()=>{state.frets=Array(6).fill(null);state.pianoNotes=[];state.transpose=0;state.chosenKey=null;update();});
+$('clear-button').addEventListener('click',()=>{state.frets=Array(state.tuning.length).fill(null);state.pianoNotes=[];state.transpose=0;state.chosenKey=null;update();});
 $('chord-alternative').addEventListener('change',e=>{state.chosenKey=e.target.value;update();});
 $('notation').addEventListener('change',e=>{state.french=e.target.value==='fr';update();});
-$('accidentals').addEventListener('change',e=>{state.preference=e.target.value;if(state.tuningId==='custom')renderCustomTuning();update();});
+$('accidentals').addEventListener('change',e=>{state.preference=e.target.value;renderTuningOptions();update();});
 $('omit-fifth').addEventListener('change',e=>{state.allowOmit=e.target.checked;update();});
 $('transpose-down').addEventListener('click',()=>transpose(-1));$('transpose-up').addEventListener('click',()=>transpose(1));
 $('transpose-amount').addEventListener('change',e=>{const size=Number(e.target.value);$('transpose-down').setAttribute('aria-label',`Transposer de ${size} demi-ton${size>1?'s':''} vers le grave`);$('transpose-up').setAttribute('aria-label',`Transposer de ${size} demi-ton${size>1?'s':''} vers l’aigu`);});
@@ -623,9 +721,11 @@ $('shared-folder').addEventListener('change',updateSharedFolder);$('import-share
 $('shared-select-all').addEventListener('change',e=>{sharedChecked=e.target.checked?new Set(shared.chords.map(e=>e.id)):new Set();renderShared();});
 $('shared-grid').addEventListener('change',e=>{const id=e.target.dataset.sharedSelect;if(id){e.target.checked?sharedChecked.add(id):sharedChecked.delete(id);renderShared();}});
 $('shared-grid').addEventListener('click',e=>{const load=e.target.closest('[data-shared-load]'),play=e.target.closest('[data-shared-play]');if(load)loadChord(shared.chords.find(s=>s.id===load.dataset.sharedLoad));else if(play)playChord(shared.chords.find(s=>s.id===play.dataset.sharedPlay).notes);});
-$('export-pdf').addEventListener('click',exportPDF);
+$('export-pdf').addEventListener('click',()=>exportPDF(state.saved,state.checked,'library-grid'));
+$('shared-pdf').addEventListener('click',()=>exportPDF(shared.chords,sharedChecked,'shared-grid'));
 $('backup-button').addEventListener('click',()=>download(new Blob([JSON.stringify({...currentNotebook(),exportedAt:new Date().toISOString()},null,2)],{type:'application/json'}),'ChordsMaster-sauvegarde.json'));
 $('import-button').addEventListener('click',()=>$('import-file').click());$('import-file').addEventListener('change',e=>importJSON(e.target.files[0]));
 window.addEventListener('hashchange',navigate);
+window.addEventListener('resize',()=>{if(!$('atelier-page').hidden)revealSelection();});
 window.addEventListener('storage',e=>{if(e.key!==STORAGE)return;endLibraryDrag();readStorage();if(isSharedLocation())sharedHash='';navigate();});
 readStorage();update();navigate();

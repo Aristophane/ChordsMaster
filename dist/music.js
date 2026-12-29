@@ -18,8 +18,24 @@ export const TUNINGS = [
   { id:'open-a', name:'Open A', notes:[40,45,52,57,61,64], description:'Mi · La · Mi · La · Do♯ · Mi' },
   { id:'dadgad', name:'DADGAD', notes:[38,45,50,55,57,62], description:'Ré · La · Ré · Sol · La · Ré' },
   { id:'half-down', name:'Standard − ½ ton', notes:[39,44,49,54,58,63], description:'Mi♭ · La♭ · Ré♭ · Sol♭ · Si♭ · Mi♭' },
-  { id:'d-standard', name:'Standard en Ré', notes:[38,43,48,53,57,62], description:'Ré · Sol · Do · Fa · La · Ré' }
+  { id:'d-standard', name:'Standard en Ré', notes:[38,43,48,53,57,62], description:'Ré · Sol · Do · Fa · La · Ré' },
+  { id:'ukulele', name:'Sol aigu', notes:[67,60,64,69] },
+  { id:'ukulele-low', name:'Sol grave', notes:[55,60,64,69] },
+  { id:'charango', name:'Naturel', notes:[67,72,64,69,76] }
 ];
+// One fret per string (or double course). The length also identifies custom tunings.
+export const INSTRUMENTS = {
+  guitar:{name:'Guitare', strings:6, tuning:'standard', frets:[null,3,2,0,0,0]},
+  ukulele:{name:'Ukulélé', strings:4, tuning:'ukulele', frets:[0,0,0,3]},
+  charango:{name:'Charango', strings:5, tuning:'charango', frets:[0,0,0,3,0]}
+};
+export const instrumentId=tuning=>Object.keys(INSTRUMENTS).find(id=>INSTRUMENTS[id].strings===tuning.length);
+export const octaveCourse=(tuning,s)=>tuning.length===5&&s===2;
+export const maxOpenNote=(tuning,s)=>tuning.length===6||octaveCourse(tuning,s)?71:83;
+export function courseName(tuning,s,preference,french=false){
+  const name=n=>noteName(n,preference,french,true);
+  return name(tuning[s])+(octaveCourse(tuning,s)?'/'+name(tuning[s]+12):'');
+}
 
 const definitions = [];
 const add = (suffix, title, pairs, priority = 0) => definitions.push({ suffix, title, intervals:pairs.map(p=>p[0]), degrees:pairs.map(p=>p[1]), priority });
@@ -75,6 +91,7 @@ for (const [suffix,extra] of [
   add(suffix,'dominante altérée',[...triad,[10,'♭7'],...extra],5);
 }
 add('9sus4','neuvième suspendue de quarte',[...P.sus4,[10,'♭7'],[2,'9']],4);
+add('9(♭13)','neuvième à treizième mineure',[...P.major,[10,'♭7'],[2,'9'],[8,'♭13']],5);
 add('7sus4(♭9)','septième suspendue avec neuvième mineure',[...P.sus4,[10,'♭7'],[1,'♭9']],5);
 export const CHORDS = definitions;
 
@@ -129,17 +146,25 @@ export function analyze(notes, preference='sharp', allowOmit=true) {
   candidates.sort((a,b)=>a.score-b.score||a.root-b.root);
   return {notes:sorted, pcs, bass, candidates, kind:candidates.length?'chord':pcs.length===1?'single':pcs.length===2?'interval':'unknown'};
 }
-export function guitarNotes(frets,tuning) { return frets.flatMap((f,s)=>f===null?[]:[tuning[s]+f]); }
+export function guitarNotes(frets,tuning) {
+  return frets.flatMap((f,s)=>{
+    if(f===null)return [];
+    const n=tuning[s]+f;
+    return octaveCourse(tuning,s)?[n,n+12]:[n];
+  });
+}
 
 // Exact MIDI assignment only, one note per string. Preserve doublings and bass.
-export function findFingering(notes,tuning,previous=Array(6).fill(null),maxFret=24) {
-  if(notes.length>6) return null;
+export function findFingering(notes,tuning,previous=Array(tuning.length).fill(null),maxFret=24) {
+  if(notes.length>6||notes.length>tuning.length+Number(tuning.length===5))return null;
   const choices=notes.map((n,index)=>({index,options:tuning.flatMap((open,s)=>n-open>=0&&n-open<=maxFret?[{s,f:n-open}]:[])})).sort((a,b)=>a.options.length-b.options.length);
-  if(choices.some(c=>!c.options.length)) return null;
+  if(tuning.length===5)choices.sort((a,b)=>notes[a.index]-notes[b.index]);
+  else if(choices.some(c=>!c.options.length))return null;
   let best=null,bestCost=Infinity;
-  const frets=Array(6).fill(null);
-  function visit(i,cost) {
+  const frets=Array(tuning.length).fill(null);
+  function visit(i,cost,paired=-1) {
     if(cost>bestCost) return;
+    if(i===paired)return visit(i+1,cost,paired);
     if(i===choices.length) {
       const used=frets.filter(f=>f!==null&&f>0);
       const span=used.length?Math.max(...used)-Math.min(...used):0;
@@ -148,8 +173,15 @@ export function findFingering(notes,tuning,previous=Array(6).fill(null),maxFret=
       return;
     }
     for(const {s,f} of choices[i].options) if(frets[s]===null) {
+      // The centre course always sounds two notes. Consume the upper one
+      // too, even if it has no playable position on a separate course.
+      let nextPair=paired;
+      if(octaveCourse(tuning,s)){
+        nextPair=choices.findIndex((c,j)=>j>i&&notes[c.index]===tuning[s]+f+12);
+        if(nextPair===-1)continue;
+      }
       frets[s]=f;
-      visit(i+1,cost+f*.2+(previous[s]===null?1:Math.abs(previous[s]-f)*.3));
+      visit(i+1,cost+f*.2+(previous[s]===null?1:Math.abs(previous[s]-f)*.3),nextPair);
       frets[s]=null;
     }
   }
