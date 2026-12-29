@@ -219,3 +219,29 @@
   .save-controls select{min-width:0;max-width:110px}
   .save-controls button{flex-shrink:0;white-space:nowrap}
 }
+
+/* Atelier — comparer les positions du même accord */
+.positions{display:flex;align-items:center;gap:24px;padding-top:10px;min-width:0}
+.positions-heading{display:flex;flex-direction:column;gap:8px;align-items:flex-start}
+#positions-title{font-size:13px;font-weight:500}
+.positions-heading .switch{font-size:10px;white-space:nowrap}
+#position-list{position:relative;display:flex;min-width:0;gap:8px;overflow-x:auto;scrollbar-width:thin;scrollbar-color:#cecabe transparent;padding:3px}
+#position-list button{flex:none;min-width:110px;padding:7px 10px 5px;border:1px solid var(--line);border-radius:6px;display:grid;justify-items:center;gap:3px;background:var(--surface);font-size:11px;white-space:nowrap;font-variant-numeric:tabular-nums}
+#position-list svg{width:86px;height:48px}
+#position-list button:hover{border-color:var(--sage)}
+#position-list button[aria-checked=true]{border-color:var(--accent);box-shadow:inset 0 0 0 .5px var(--accent);background:var(--accent-soft);color:#943e29;font-weight:600}
+@media(max-width:850px){
+  .positions{display:block;padding-top:6px}
+  .positions-heading{flex-direction:row;align-items:center;justify-content:space-between;margin-bottom:4px}
+  #position-list{margin-inline:-3px;gap:6px}
+  #position-list button{min-width:96px;padding:6px 6px 4px;font-size:10px}
+  #position-list svg{width:80px;height:45px}
+}
+
+/* Keep the string names and open notes in view on the upper frets. */
+.fretboard-scroll{--labels:32px;--mutes:29px;--open:37px;scroll-padding-left:calc(var(--labels) + var(--mutes) + var(--open))}
+.fretboard :is(.board-edge,.string-label,.mute-button,.open-string){position:sticky;left:0;z-index:1;background:var(--paper)}
+.fretboard .board-edge{grid-column:span 3;padding-left:calc(var(--labels) + var(--mutes))}
+.fretboard .mute-button{left:var(--labels);width:100%;height:100%;padding:0}
+.fretboard .open-string{left:calc(var(--labels) + var(--mutes))}
+@media(max-width:580px){.fretboard-scroll{--labels:26px;--mutes:24px;--open:32px}}

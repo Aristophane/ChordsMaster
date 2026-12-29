@@ -1,7 +1,7 @@
 import { mod, TUNINGS, INSTRUMENTS, instrumentId, courseName, octaveCourse, maxOpenNote, noteName, frenchName, chordLabel, analyze, guitarNotes, findFingering, transposeGuitar, intervalName } from './music.js?v=instruments';
 import { createChordPDF, createCollectionPDF } from './pdf.js?v=instruments';
 import { collections, openCollection } from './collections.js?v=ukulele';
-import { shortcuts, lookupChord, searchChords } from './chord-picker.js?v=ukulele';
+import { shortcuts, lookupChord, searchChords, chordPositions } from './chord-picker.js?v=positions';
 import { fretInlayRows } from './fret-inlays.js?v=instruments';
 import { readNotebook, mergeNotebook, visibleChords, reorderInFolder, folderName, chordSignature, createShareURL, readShare } from './notebook.js?v=instruments';
 
@@ -49,7 +49,7 @@ function update(){
   result=analyze(current,state.preference,state.allowOmit);
   chosen=result.candidates.find(c=>c.key===state.chosenKey)||result.candidates[0]||null;
   state.chosenKey=chosen?.key||null;
-  renderAnalysis();renderGuitar();renderPiano();renderPicker();
+  renderAnalysis();renderGuitar();renderPositions();renderPiano();renderPicker();
   const count=state.mode==='piano'?current.length:state.frets.filter(f=>f!==null).length;
   const unit=state.mode==='piano'?'notes':instrument()==='charango'?'paires':'cordes';
   $('note-count').innerHTML=count+' <span>/ '+(state.mode==='piano'?6:state.tuning.length)+' '+unit+'</span>';
@@ -246,7 +246,7 @@ function renderGuitar(){
   board.setAttribute('aria-label','Manche · '+INSTRUMENTS[instrument()].name);
   board.style.minWidth=state.range==='all'?'1150px':'';
   board.classList.toggle('show-all-notes',state.showNotes);
-  let html='<span></span><span></span><span class="fret-label">0</span>';
+  let html='<span class="board-edge fret-label">0</span>';
   for(let f=start;f<=end;f++)html+=`<span class="fret-label ${f===12||f===24?'octave':''}">${f}</span>`;
   for(let s=state.tuning.length-1;s>=0;s--){
     const n=state.tuning[s];
@@ -257,13 +257,91 @@ function renderGuitar(){
       html+=`<button class="fret-cell ${f===0?'open-string ':''}${selected?'selected ':''}${root?'is-root':''}" style="--string-size:${[1,1.2,1.5,1.8,2.2,2.6][state.tuning.length-1-s]}px" data-string="${s}" data-fret="${f}" aria-label="${courseLabel(s)}, ${f===0?'à vide':'case '+f}, ${esc(labelForMidi(midi,true))}${octaveCourse(state.tuning,s)?' et '+labelForMidi(midi+12,true):''}" aria-pressed="${selected}"><span class="fret-note">${selected||f!==0?esc(labelForMidi(midi)):'○'}</span></button>`;
     }
   }
-  html+='<span></span><span></span><span></span>';
+  html+='<span class="board-edge"></span>';
   for(let f=start;f<=end;f++)html+=`<span class="fret-marker">${'<span></span>'.repeat(fretInlayRows(f).length)}</span>`;
   const focused=document.activeElement;const focusString=focused?.dataset.string,focusFret=focused?.dataset.fret,focusMute=focused?.dataset.mute;
   board.innerHTML=html;
   if(focusString!==undefined)board.querySelector(`[data-string="${focusString}"][data-fret="${focusFret}"]`)?.focus({preventScroll:true});
   else if(focusMute!==undefined)board.querySelector(`[data-mute="${focusMute}"]`)?.focus({preventScroll:true});
 }
+const positionList=$('position-list');
+let positionKey='',positions=[],showEntireNeck=false;
+function positionDiagram(frets){
+  const pressed=frets.filter(f=>f>0);
+  const low=Math.min(...pressed),high=Math.max(0,...pressed);
+  const start=high<=4?1:Math.min(low,21),columns=Math.max(4,high-start+1);
+  const step=72/columns,height=(frets.length-1)*8,top=24-height/2;
+  let grid='',marks='';
+  for(let i=0;i<=columns;i++)grid+='M'+(12+i*step)+' '+top+'v'+height;
+  frets.forEach((f,s)=>{
+    const y=top+height-s*8;
+    grid+='M12 '+y+'h72';
+    if(f===null){
+      marks+=`<path d="M3 ${y-2}l4 4m0 -4l-4 4" stroke="var(--muted)"/>`;
+      return;
+    }
+    const x=f===0?5:12+(f-start+.5)*step;
+    const color=mod(state.tuning[s]+f)===chosen.root?'var(--accent)':'var(--sage)';
+    marks+=`<circle cx="${x}" cy="${y}" r="3" stroke="${color}" fill="${f?color:'none'}"/>`;
+  });
+  const range=high===0?'À vide':low===high?'Case '+low:'Cases '+low+'–'+high;
+  const bass=mod(Math.min(...guitarNotes(frets,state.tuning)));
+  const name=symbolFor(chosen.root,chosen.suffix)+(bass===chosen.root?'':'/'+noteName(bass,state.preference));
+  const caption=$('include-inversions').checked?name+' · '+range.replace(/^Cases? /,''):range;
+  const description=[...frets].reverse().map(f=>f===null?'muette':f===0?'à vide':f).join(', ');
+  const svg=`<svg viewBox="0 0 86 48" aria-hidden="true"><path d="${grid}" stroke="#c6c2b4" stroke-width=".9"/>
+    ${start===1?`<path d="M12 ${top}v${height}" stroke="#a49e8c" stroke-width="2.5"/>`:''}${marks}</svg>`;
+  return {svg,caption,label:name+', '+range+', de haut en bas, '+description};
+}
+function renderPositions(){
+  const visible=state.mode==='guitar'&&!!chosen;
+  $('positions').hidden=!visible;
+  if(!visible){positionKey='';return;}
+  const inversions=$('include-inversions').checked;
+  const key=[state.tuning,chosen.key,inversions].join('|');
+  const current=frets=>frets.every((f,s)=>f===state.frets[s]);
+  // Keep the list stable while comparing positions, including a custom starting shape.
+  if(key!==positionKey||!positions.some(current)){
+    if(state.range!=='all')showEntireNeck=false;
+    positions=chordPositions(state.frets,state.tuning,inversions);
+    positionKey=key;
+  }
+  const hadFocus=positionList.contains(document.activeElement);
+  positionList.innerHTML=positions.map((frets,i)=>{
+    const {svg,caption,label}=positionDiagram(frets);
+    return `<button type="button" role="radio" data-position="${i}" aria-checked="${current(frets)}" tabindex="${current(frets)?0:-1}"
+      aria-label="${esc(label)}" title="${esc(label)}">${svg}<span>${esc(caption)}</span></button>`;
+  }).join('');
+  const selected=positionList.querySelector('[aria-checked="true"]');
+  if(hadFocus)selected.focus({preventScroll:true});
+  requestAnimationFrame(revealPosition);
+}
+function revealPosition(){
+  const selected=positionList.querySelector('[aria-checked="true"]');
+  if(!selected||!positionList.clientWidth)return;
+  const left=selected.offsetLeft-3,right=selected.offsetLeft+selected.offsetWidth+3;
+  if(left<positionList.scrollLeft)positionList.scrollLeft=left;
+  else if(right>positionList.scrollLeft+positionList.clientWidth)positionList.scrollLeft=right-positionList.clientWidth;
+}
+function selectPosition(index){
+  state.frets=[...positions[index]];
+  const high=state.frets.some(f=>f>12),low=state.frets.some(f=>f>0&&f<=12);
+  if(!showEntireNeck)state.range=high?(low?'all':12):0;
+  $('fret-range').value=String(state.range);
+  update();revealSelection();
+}
+$('include-inversions').addEventListener('change',renderPositions);
+positionList.addEventListener('click',e=>{
+  const button=e.target.closest('[data-position]');
+  if(button)selectPosition(Number(button.dataset.position));
+});
+positionList.addEventListener('keydown',e=>{
+  const i=Number(e.target.dataset.position),n=positions.length;
+  const prev=(i+n-1)%n,next=(i+1)%n;
+  const index={ArrowLeft:prev,ArrowUp:prev,ArrowRight:next,ArrowDown:next,Home:0,End:n-1}[e.key];
+  if(!Number.isInteger(index))return;
+  e.preventDefault();selectPosition(index);
+});
 function renderPiano(){
   const current=notes(),min=current.length?Math.min(...current):36,max=current.length?Math.max(...current):83;
   const start=Math.max(24,Math.min(36,Math.floor(min/12)*12)),end=Math.min(107,Math.max(83,Math.floor(max/12)*12+11));
@@ -286,11 +364,12 @@ function revealSelection(){
     for(const id of ['piano','fretboard']){
       const scroller=$(id).parentElement;
       if(!scroller.clientWidth)continue;
-      const positions=[...$(id).querySelectorAll('[aria-pressed="true"]:not(.mute-button)')]
+      const positions=[...$(id).querySelectorAll('[aria-pressed="true"]:not(.mute-button):not(.open-string)')]
         .map(cell=>cell.getBoundingClientRect().left-scroller.getBoundingClientRect().left+scroller.scrollLeft);
       const last=Math.max(...positions);
+      const edge=id==='fretboard'?scroller.querySelector('.board-edge').offsetWidth:0;
       scroller.scrollLeft=last+48<=scroller.clientWidth?0:
-        (Math.min(...positions)+last+40-scroller.clientWidth)/2;
+        (Math.min(...positions)+last+40-scroller.clientWidth-edge)/2;
     }
   });
 }
@@ -784,7 +863,7 @@ function navigate(){
     a.classList.toggle('active',active);if(active)a.setAttribute('aria-current','page');else a.removeAttribute('aria-current');
   });
   renderLibrary();
-  if(!$('atelier-page').hidden)revealSelection();
+  if(!$('atelier-page').hidden){revealSelection();revealPosition();}
   if(sharing||book)openShared(book);
   if(focusPage&&(shelf||book||hash==='#atelier')){
     window.scrollTo(0,0);
@@ -796,7 +875,7 @@ function navigate(){
 renderTuningOptions();
 $('tuning-select').addEventListener('change',changeTuning);
 $('custom-strings').addEventListener('change',e=>{if(e.target.dataset.customString!==undefined){state.tuning[Number(e.target.dataset.customString)]=Number(e.target.value);state.transpose=0;state.chosenKey=null;update();}});
-$('fret-range').addEventListener('change',e=>{state.range=e.target.value;renderGuitar();});
+$('fret-range').addEventListener('change',e=>{state.range=e.target.value;showEntireNeck=state.range==='all';renderGuitar();});
 document.querySelectorAll('[data-mode]').forEach(b=>b.addEventListener('click',()=>selectTab(b.dataset.mode)));
 document.querySelector('[role="tablist"]').addEventListener('keydown',e=>{
   if(!['ArrowLeft','ArrowRight'].includes(e.key))return;
@@ -862,6 +941,6 @@ $('shared-pdf').addEventListener('click',()=>exportPDF(shared.chords,sharedCheck
 $('backup-button').addEventListener('click',()=>download(new Blob([JSON.stringify({...currentNotebook(),exportedAt:new Date().toISOString()},null,2)],{type:'application/json'}),'ChordsMaster-sauvegarde.json'));
 $('import-button').addEventListener('click',()=>$('import-file').click());$('import-file').addEventListener('change',e=>importJSON(e.target.files[0]));
 window.addEventListener('hashchange',navigate);
-window.addEventListener('resize',()=>{if(!$('atelier-page').hidden)revealSelection();});
+window.addEventListener('resize',()=>{if(!$('atelier-page').hidden){revealSelection();revealPosition();}});
 window.addEventListener('storage',e=>{if(e.key!==STORAGE)return;endLibraryDrag();readStorage();if(isSharedLocation())sharedHash='';navigate();});
 readStorage();update();navigate();
